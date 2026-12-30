@@ -64,17 +64,11 @@ impl VisitMut for ParamMetadata {
 }
 
 impl ParamMetadata {
-    fn create_param_decorator(
-        &self,
-        param_index: usize,
-        mut decorator_expr: Box<Expr>,
-    ) -> Decorator {
-        remove_span(&mut decorator_expr);
-
+    fn create_param_decorator(&self, param_index: usize, decorator_expr: Box<Expr>) -> Decorator {
         Decorator {
             span: DUMMY_SP,
             expr: CallExpr {
-                span: DUMMY_SP,
+                span: decorator_expr.span(),
                 callee: helper!(ts, ts_param),
                 args: vec![param_index.as_arg(), decorator_expr.as_arg()],
                 ..Default::default()

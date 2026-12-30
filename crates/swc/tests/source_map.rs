@@ -744,3 +744,72 @@ fn opt_source_file_name_1() {
 
     assert!(map.contains("entry-foo"));
 }
+
+#[test]
+fn issue_12429_legacy_decorator_source_maps() {
+    let output = compile_str(
+        FileName::Real("input.ts".into()).into(),
+        r#"@ClassDec()
+class Example {
+  @FieldDec()
+  field: string;
+  @Getter
+  get value() { return 1; }
+  @Setter
+  set other(v: number) {}
+  @First("tag")
+  @Second()
+  static async run(@Param() arg: string) {}
+}"#,
+        serde_json::from_str(
+            r#"{
+                "swcrc": false,
+                "sourceMaps": true,
+                "jsc": {
+                    "parser": { "syntax": "typescript", "decorators": true },
+                    "transform": { "legacyDecorator": true, "decoratorMetadata": true },
+                    "target": "es2022"
+                }
+            }"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let map = swc_sourcemap::SourceMap::from_slice(output.map.unwrap().as_bytes()).unwrap();
+
+    // Reject lookups that fall back to an earlier mapping.
+    let positions = |needle: &str| {
+        output
+            .code
+            .lines()
+            .enumerate()
+            .filter_map(|(line, text)| {
+                let col = text.find(needle)?;
+                let dst = (line as u32, col as u32);
+                let token = map.lookup_token(dst.0, dst.1).unwrap();
+                assert_eq!(token.get_dst(), dst, "{text}");
+                Some(token.get_src())
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Each application points to the member or class name.
+    assert_eq!(
+        positions("_ts_decorate(["),
+        [(3, 2), (5, 6), (7, 6), (10, 15), (1, 6)]
+    );
+    assert_eq!(positions("\"run\""), [(10, 15)]);
+    assert_eq!(positions("Example = _ts_decorate"), [(1, 6)]);
+    assert_eq!(positions("Example);"), [(1, 6)]);
+
+    // Factories and parameter decorators keep their own source positions.
+    assert_eq!(positions("ClassDec()"), [(0, 1)]);
+    assert_eq!(positions("FieldDec()"), [(2, 3)]);
+    assert_eq!(positions("Getter"), [(4, 3)]);
+    assert_eq!(positions("Setter"), [(6, 3)]);
+    assert_eq!(positions("First("), [(8, 3)]);
+    assert_eq!(positions("\"tag\""), [(8, 9)]);
+    assert_eq!(positions("Second()"), [(9, 3)]);
+    assert_eq!(positions("_ts_param(0,"), [(10, 20)]);
+    assert_eq!(positions("Param()"), [(10, 20)]);
+}

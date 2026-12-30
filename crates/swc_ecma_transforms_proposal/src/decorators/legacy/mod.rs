@@ -3,7 +3,7 @@ use std::{iter, mem};
 use metadata::remove_span;
 use rustc_hash::FxHashMap;
 use swc_atoms::Atom;
-use swc_common::{util::take::Take, BytePos, DUMMY_SP};
+use swc_common::{util::take::Take, Spanned, DUMMY_SP};
 use swc_ecma_ast::*;
 use swc_ecma_transforms_base::helper;
 use swc_ecma_utils::{private_ident, prop_name_to_expr_value, quote_ident, ExprFactory, StmtLike};
@@ -144,20 +144,10 @@ impl TscDecorator {
 
                 k.expr = var_name.clone().into();
 
-                return var_name.into();
+                var_name.into()
             }
-            PropName::Ident(i) => {
-                return Lit::Str(Str {
-                    span: DUMMY_SP,
-                    raw: None,
-                    value: i.sym.clone().into(),
-                })
-                .into()
-            }
-            _ => {}
+            _ => prop_name_to_expr_value(k.clone()),
         }
-
-        prop_name_to_expr_value(k.clone())
     }
 
     fn has_private_access(mut expr: &Expr) -> bool {
@@ -190,12 +180,7 @@ impl TscDecorator {
                     }
                     has_private_access = Self::has_private_access(e);
                 })
-                .map(|mut v| {
-                    remove_span(&mut v);
-
-                    v.as_arg()
-                })
-                .map(Some)
+                .map(|v| Some(v.as_arg()))
                 .collect(),
         }
         .as_arg();
@@ -203,7 +188,10 @@ impl TscDecorator {
         remove_span(&mut target.expr);
         remove_span(&mut desc.expr);
 
+        // The helper applies all decorators to the same member. Each decorator
+        // expression keeps its own span for errors during evaluation.
         let expr = CallExpr {
+            span: key.span(),
             callee: helper!(ts, ts_decorate),
             args: vec![decorators, target, key, desc],
             ..Default::default()
@@ -307,34 +295,25 @@ impl VisitMut for TscDecorator {
             )
         }
 
-        if let Some(class_name) = self.class_name.clone() {
+        if let Some(mut class_name) = self.class_name.clone() {
             if !n.decorators.is_empty() {
+                // Anonymous classes have a generated name with no source
+                // position.
+                class_name.span = class_name.span.substitute_dummy(n.span);
                 let decorators = ArrayLit {
                     span: DUMMY_SP,
                     elems: n
                         .decorators
-                        .take()
-                        .into_iter()
-                        .map(|mut v| {
-                            remove_span(&mut v.expr);
-
-                            v.expr.as_arg()
-                        })
-                        .map(Some)
+                        .drain(..)
+                        .map(|d| Some(d.expr.as_arg()))
                         .collect(),
                 }
                 .as_arg();
 
                 let decorated = CallExpr {
-                    span: DUMMY_SP,
+                    span: class_name.span,
                     callee: helper!(ts, ts_decorate),
-                    args: vec![
-                        decorators,
-                        class_name
-                            .clone()
-                            .with_pos(BytePos::DUMMY, BytePos::DUMMY)
-                            .as_arg(),
-                    ],
+                    args: vec![decorators, class_name.clone().as_arg()],
                     ..Default::default()
                 }
                 .into();
@@ -342,7 +321,7 @@ impl VisitMut for TscDecorator {
                     AssignExpr {
                         span: DUMMY_SP,
                         op: op!("="),
-                        left: class_name.with_pos(BytePos::DUMMY, BytePos::DUMMY).into(),
+                        left: class_name.into(),
                         right: decorated,
                     }
                     .into(),
